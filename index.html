@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>照片依拍攝地點改名</title>
+<style>
+body{font-family:system-ui,"Microsoft JhengHei",sans-serif;margin:0 auto;max-width:900px;padding:16px;color:#222}
+button,select{font-size:16px;padding:8px 14px}
+.row{display:flex;gap:12px;align-items:center;border-bottom:1px solid #ddd;padding:10px 0;flex-wrap:wrap}
+.row img{width:64px;height:64px;object-fit:cover;background:#eee;border-radius:6px}
+.info{flex:1;min-width:220px;word-break:break-all}
+.new{font-weight:bold}.warn{color:#c00;font-size:14px}
+.row input{font-size:16px;padding:6px;width:180px}
+small{color:#666}
+</style>
+</head>
+<body>
+<h2>照片依拍攝地點改名</h2>
+<p><small>照片只在這台電腦處理，不會上傳；查地名時只會把經緯度傳給 OpenStreetMap（需要網路）。按「確認改名」後，才會直接修改資料夾裡的檔名（不含子資料夾）。建議先用複製出來的資料夾測試。</small></p>
+<p><button id="pick">瀏覽… 選擇照片資料夾</button></p>
+<div id="unsupported" class="warn"></div>
+<p>地名層級：
+<select id="level">
+<option value="spot">景點／建物（沒有就用鄉鎮區）</option>
+<option value="town">鄉鎮市區</option>
+<option value="city">縣市</option>
+</select>
+<button id="go" disabled>確認改名</button>
+<button id="undo" disabled>復原原檔名</button></p>
+<div id="status"></div>
+<div id="list"></div>
+<p><small>地名資料 © OpenStreetMap contributors</small></p>
+<script>
+const $=id=>document.getElementById(id);
+let dir=null,busy=false,gen=0,history=[],items=[],queue=Promise.resolve(),last=0;
+const cache=new Map();
+
+function parseTiff(v,t){
+  const le=v.getUint16(t)===0x4949;
+  const u16=o=>v.getUint16(o,le),u32=o=>v.getUint32(o,le);
+  if(u16(t+2)!==42)return null;
+  const ifd=off=>{const m={},s=t+off,n=u16(s);for(let i=0;i<n;i++){const e=s+2+i*12;m[u16(e)]={type:u16(e+2),count:u32(e+4),pos:e+8};}return m;};
+  const str=e=>{const p=e.count>4?t+u32(e.pos):e.pos;let r='';for(let i=0;i<e.count-1;i++)r+=String.fromCharCode(v.getUint8(p+i));return r;};
+  const deg=e=>{const p=t+u32(e.pos);let d=0;for(let i=0;i<3;i++){const den=u32(p+i*8+4);if(!den)return NaN;d+=u32(p+i*8)/den/60**i;}return d;};
+  const out={},root=ifd(u32(t+4));
+  if(root[0x0132])out.time=str(root[0x0132]);
+  if(root[0x8769]){const x=ifd(u32(root[0x8769].pos));if(x[0x9003])out.time=str(x[0x9003]);}
+  if(root[0x8825]){const g=ifd(u32(root[0x8825].pos));
+    if(g[2]&&g[4]&&g[1]&&g[3]){
+      let la=deg(g[2]),lo=deg(g[4]);
+      if(str(g[1])==='S')la=-la;if(str(g[3])==='W')lo=-lo;
+      if(isFinite(la)&&isFinite(lo)&&(la||lo)){out.lat=la;out.lon=lo;}
+    }}
+  return out;
+}
+// JPEG / HEIC / PNG / TIFF：尋找 EXIF 的 TIFF 標頭
+function readExif(buf){
+  const b=new Uint8Array(buf),v=new DataView(buf);
+  const isHead=i=>(b[i]===73&&b[i+1]===73&&b[i+2]===42&&b[i+3]===0)||(b[i]===77&&b[i+1]===77&&b[i+2]===0&&b[i+3]===42);
+  const tryAt=i=>{try{return parseTiff(v,i)}catch(e){return null}};
+  if(isHead(0))return tryAt(0)||{};
+  let best={};
+  for(let i=0;i<b.length-12;i++){
+    if(!isHead(i))continue;
+    const exif=b[i-6]===69&&b[i-5]===120&&b[i-4]===105&&b[i-3]===102;
+    const png=b[i-4]===101&&b[i-3]===88&&b[i-2]===73&&b[i-1]===102;
+    if(!exif&&!png)continue;
+    const r=tryAt(i);
+    if(r&&(r.time||r.lat!==undefined)){best=r;break;}
+  }
+  return best;
+}
+
+function pickName(j,level){
+  const a=j.address||{};
+  const city=a.city||a.county||a.state||'';
+  const town=a.city_district||a.suburb||a.town||a.township||a.village||a.district||city;
+  if(level==='city')return a.county||a.city||a.state||town;
+  if(level==='town')return town;
+  const spot=j.name&&!['highway','boundary','place'].includes(j.category||j.class)?j.name:
+    (a.tourism||a.attraction||a.historic||a.leisure||a.amenity||a.building);
+  return spot&&spot!=='yes'?spot:town;
+}
+// 一秒最多查一次，相同位置(約10公尺內)只查一次
+function lookup(lat,lon){
+  const key=lat.toFixed(4)+','+lon.toFixed(4);
+  if(!cache.has(key)){
+    const p=queue.then(async()=>{
+      await new Promise(r=>setTimeout(r,Math.max(0,1100-(Date.now()-last))));
+      last=Date.now();
+      const res=await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&accept-language=zh-TW&lat=${lat}&lon=${lon}`);
+      if(!res.ok)throw new Error(res.status);
+      return res.json();
+    });
+    queue=p.catch(()=>{});
+    p.catch(()=>cache.delete(key));
+    cache.set(key,p);
+  }
+  return cache.get(key);
+}
+
+const clean=s=>s.replace(/[\\\/:*?"<>|\x00-\x1f]/g,'').replace(/[. ]+$/,'').trim()||'未知地點';
+const ext=n=>(n.match(/\.[^.]+$/)||[''])[0].toLowerCase();
+const known=it=>{const p=it.place.trim();return p&&p!=='未知地點'&&p!=='查詢中';};
+function computeNames(){
+  const groups={};
+  for(const it of items){
+    if(!known(it)){it.newName=it.name;it.el.querySelector('.new').textContent='（保留原檔名）';continue;}
+    const b=it.date+'_'+clean(it.place);(groups[b]=groups[b]||[]).push(it);
+  }
+  for(const [base,g] of Object.entries(groups)){
+    g.sort((a,b)=>a.sort.localeCompare(b.sort)||a.name.localeCompare(b.name,undefined,{numeric:true}));
+    g.forEach((it,i)=>{it.newName=base+(g.length>1?'-'+(i+1):'')+ext(it.name);
+      it.el.querySelector('.new').textContent='→ '+it.newName;});
+  }
+}
+
+async function resolve(it){
+  if(it.manual)return;
+  let msg='';
+  if(it.lat===undefined){it.place='未知地點';msg='照片沒有定位資料，請自行輸入地點';}
+  else try{const level=$('level').value;const j=await lookup(it.lat,it.lon);
+      if(it.manual||level!==$('level').value)return;
+      it.place=pickName(j,level)||'未知地點';if(it.place==='未知地點')msg='查不到地名，請自行輸入';}
+    catch(e){if(it.manual)return;it.place='未知地點';msg='查詢失敗（請確認網路），可自行輸入地點';}
+  if(it.noDate)msg+=(msg?'；':'')+'沒有拍攝日期，暫用檔案修改日期';
+  it.el.querySelector('input').value=it.place;
+  it.el.querySelector('.warn').textContent=msg;
+  it.done=true;computeNames();update();
+}
+function update(msg){
+  const left=items.filter(i=>!i.done).length;
+  $('status').textContent=typeof msg==='string'?msg:items.length?(left?`查詢地名中，剩 ${left} 張…`:`共 ${items.length} 張。請檢查新檔名，地點可直接修改。`):'';
+  $('go').disabled=busy||!!left||!items.some(i=>i.newName!==i.name);
+  $('undo').disabled=busy||!history.length;
+  $('pick').disabled=busy;
+}
+
+async function load(){
+  const g=++gen;items=[];$('list').innerHTML='';update('讀取資料夾中…');
+  const found=[];
+  for await(const h of dir.values())if(h.kind==='file'&&/\.(jpe?g|heic|heif|png|tiff?)$/i.test(h.name))found.push(h);
+  for(const handle of found){
+    const file=await handle.getFile();
+    let ex={};try{ex=readExif(await file.arrayBuffer());}catch(e){}
+    if(g!==gen)return;
+    const m=(ex.time||'').match(/^(\d{4}):(\d\d):(\d\d) (\d\d:\d\d:\d\d)/);
+    const d=new Date(file.lastModified),p=n=>String(n).padStart(2,'0');
+    const ok=m&&m[1]!=='0000';
+    const it={handle,name:handle.name,newName:handle.name,lat:ex.lat,lon:ex.lon,noDate:!ok,place:'查詢中',
+      date:ok?m[1]+m[2]+m[3]:''+d.getFullYear()+p(d.getMonth()+1)+p(d.getDate()),sort:ok?m[4]:d.toTimeString().slice(0,8)};
+    const el=document.createElement('div');el.className='row';
+    el.innerHTML='<img alt="" loading="lazy"><div class="info"><div class="old"></div><div class="new"></div><div class="warn"></div></div><label>地點 <input></label>';
+    el.querySelector('img').src=URL.createObjectURL(file);
+    el.querySelector('.old').textContent=it.name;
+    el.querySelector('input').oninput=e=>{it.manual=true;it.done=true;it.place=e.target.value;el.querySelector('.warn').textContent=it.noDate?'沒有拍攝日期，暫用檔案修改日期':'';computeNames();update();};
+    it.el=el;items.push(it);$('list').appendChild(el);resolve(it);
+  }
+  computeNames();update(found.length?undefined:'這個資料夾裡沒有照片。');
+}
+
+const exists=async n=>{try{await dir.getFileHandle(n);return true;}catch(e){if(e.name==='NotFoundError')return false;throw e;}};
+async function rename(handle,to){
+  if(await exists(to))throw new Error('已有同名檔案 '+to);
+  if(handle.move){try{await handle.move(to);return handle;}catch(e){}}
+  // 不支援直接改名時：先複製、確認大小，再刪舊檔
+  const old=handle.name,file=await handle.getFile(),nh=await dir.getFileHandle(to,{create:true});
+  const w=await nh.createWritable();await w.write(file);await w.close();
+  if((await nh.getFile()).size!==file.size)throw new Error('複製不完整 '+to);
+  await dir.removeEntry(old);
+  return nh;
+}
+// 分兩階段改名，避免新舊檔名互相衝突
+async function renameAll(list){
+  const stamp=Date.now();
+  for(let i=0;i<list.length;i++){const x=list[i];x.it.handle=await rename(x.it.handle,`__tmp${stamp}_${i}${ext(x.to)}`);}
+  for(const x of list)x.it.handle=await rename(x.it.handle,x.to);
+}
+async function run(list,label){
+  busy=true;update(label+'中，請勿關閉網頁…');
+  document.querySelectorAll('#list input').forEach(i=>i.disabled=true);
+  let msg;
+  try{await renameAll(list);msg=`${label}完成，共 ${list.length} 張。`;}
+  catch(e){msg=`${label}中斷：${e.message}。照片仍在資料夾內，可按「復原原檔名」。`;}
+  busy=false;
+  for(const x of history){x.it.name=x.it.handle.name;x.it.el.querySelector('.old').textContent=x.it.name;}
+  document.querySelectorAll('#list input').forEach(i=>i.disabled=false);
+  return msg;
+}
+$('pick').onclick=async()=>{
+  try{dir=await showDirectoryPicker({mode:'readwrite'});}catch(e){return;}
+  history=[];await load();
+};
+$('go').onclick=async()=>{
+  computeNames();
+  const list=items.filter(i=>i.newName!==i.name).map(it=>({it,from:it.name,to:it.newName}));
+  if(!confirm(`要直接修改 ${list.length} 個檔案的名稱嗎？`))return;
+  history=list;
+  const msg=await run(list,'改名');computeNames();update(msg);
+};
+$('undo').onclick=async()=>{
+  const list=history.filter(x=>x.it.handle.name!==x.from).map(x=>({it:x.it,to:x.from}));
+  const msg=await run(list,'復原');
+  if(list.every(x=>x.it.handle.name===x.to))history=[];
+  computeNames();update(msg);
+};
+$('level').onchange=()=>{for(const it of items)if(!it.manual){it.done=false;resolve(it);}update();};
+if(!window.showDirectoryPicker){$('pick').disabled=true;$('unsupported').textContent='這個瀏覽器不支援選擇資料夾改名，請用電腦版 Edge 或 Chrome。';}
+</script>
+</body>
+</html>
