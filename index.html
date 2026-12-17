@@ -41,7 +41,7 @@ small{color:#666}
 </details>
 <div id="status"></div>
 <div id="list"></div>
-<p><small>地名資料 © OpenStreetMap contributors</small></p>
+<p><small>地名資料 © OpenStreetMap contributors　｜　版本 12/17-9</small></p>
 <script>
 const $=id=>document.getElementById(id);
 let note='',dir=null,busy=false,gen=0,history=[],items=[],queue=Promise.resolve(),last=0;
@@ -200,11 +200,12 @@ let fallbackOK=false;
 async function rename(handle,to){
   if(await exists(to))throw new Error('已有同名檔案 '+to);
   if(handle.move){try{await handle.move(to);return handle;}catch(e){}}
-  // 不支援直接改名時：先複製、確認大小，再刪舊檔
+  // 不支援直接改名時：先提醒一次，再複製成新檔、確認大小後刪舊檔
   if(!fallbackOK){
     if(!confirm('這支手機無法直接改名，只能複製成新檔再刪掉原檔。新檔可能不含照片的定位資料。要繼續嗎？'))throw new Error('已取消');
     fallbackOK=true;
   }
+  // 不支援直接改名時：先複製、確認大小，再刪舊檔
   const old=handle.name,file=await handle.getFile(),nh=await dir.getFileHandle(to,{create:true});
   const w=await nh.createWritable();await w.write(file);await w.close();
   if((await nh.getFile()).size!==file.size)throw new Error('複製不完整 '+to);
@@ -254,7 +255,7 @@ $('last').onclick=async()=>{
   }catch(e){alert('找不到這個資料夾，請重新選擇');await forgetHandle();$('last').hidden=true;return;}
   use(h);
 };
-$('forget').onclick=async()=>{await forgetHandle();$('last').hidden=true;alert('已忘記，下次要重新選擇資料夾');};
+$('forget').onclick=async()=>{await forgetHandle();$('last').hidden=true;update('已忘記，下次要重新選擇資料夾。');};
 // 開啟網頁時：如果瀏覽器還保有權限就直接使用，否則顯示「使用上次的資料夾」按鈕
 (async()=>{
   const h=await loadHandle();if(!h)return;
@@ -305,7 +306,7 @@ $('apply').onclick=()=>{
 $('go').onclick=async()=>{
   computeNames();
   const list=items.filter(i=>i.newName!==i.name).map(it=>({it,from:it.name,to:it.newName}));
-  if(!confirm(`要在「${dir.name}」資料夾直接修改 ${list.length} 個檔案的名稱嗎？`))return;
+  if(!list.length)return;
   history=list;
   const msg=await run(list,'改名');computeNames();update(msg);
 };
