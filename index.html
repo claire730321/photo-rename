@@ -22,14 +22,13 @@ small{color:#666}
 </head>
 <body>
 <h2>照片依拍攝地點改名</h2>
-<p><small>支援照片和影片；影片不查地名，請自行輸入地點。檔案只在這台裝置處理，不會上傳。流程：在 A 資料夾直接改名，再把改好名的檔案複製到 B。第一次請用少量檔案測試。</small></p>
+<p><small>支援照片和影片；影片不查地名，請自行輸入地點。檔案只在這台裝置處理，不會上傳。檔案會直接在選好的資料夾內改名。第一次請用少量檔案測試。</small></p>
 <p>1. 拍攝日期：<input type="date" id="day"></p>
-<p>2. <button id="pickA">選擇 A 資料夾（直接在這裡改名）</button> <span id="nameA"></span></p>
-<p>3. <button id="pickB">選擇 B 資料夾（改名後複製到這裡）</button> <span id="nameB"></span></p>
-<p>4. <button id="import" disabled>顯示 A 裡這一天的檔案</button></p>
+<p>2. <button id="last" hidden></button> <button id="pickA">選擇照片資料夾</button> <span id="nameA"></span><br><small>選過一次，下次會記住這個資料夾</small></p>
+<p>3. <button id="import" disabled>顯示這一天的檔案</button></p>
 <div id="unsupported" class="warn"></div>
 <p>勾選要改名的檔案：<button id="all">全選</button> <button id="none">全不選</button></p>
-<p>5. 地點名稱：<input id="same" placeholder="例如 台北101"> <button id="apply">套用到勾選的檔案</button></p>
+<p>4. 地點名稱：<input id="same" placeholder="例如 台北101"> <button id="apply">套用到勾選的檔案</button></p>
 <p><button id="go" disabled>確認改名</button> <button id="undo" disabled>復原原檔名</button></p>
 <details><summary>進階設定</summary>
 <p>照片有定位時，地名查到哪一層：<select id="level">
@@ -38,14 +37,14 @@ small{color:#666}
 <option value="city">縣市</option>
 </select></p>
 <p><label><input type="checkbox" id="precise"> 精確模式：讀取每個檔案內的拍攝日期（較慢）</label><br><small>沒勾選時，用檔名裡的日期或檔案修改日期判斷，速度快很多</small></p>
-<p><button id="recopy">重新複製到 B</button> <small>把勾選的檔案（用目前的檔名）再複製到 B，B 已有同名的會略過</small></p>
+<p><button id="forget">忘記已記住的資料夾</button></p>
 </details>
 <div id="status"></div>
 <div id="list"></div>
 <p><small>地名資料 © OpenStreetMap contributors</small></p>
 <script>
 const $=id=>document.getElementById(id);
-let note='',dest=null,dir=null,busy=false,gen=0,history=[],items=[],queue=Promise.resolve(),last=0;
+let note='',dir=null,busy=false,gen=0,history=[],items=[],queue=Promise.resolve(),last=0;
 const cache=new Map();
 
 function parseTiff(v,t){
@@ -115,11 +114,9 @@ function lookup(lat,lon){
 const clean=s=>s.replace(/[\\\/:*?"<>|\x00-\x1f]/g,'').replace(/[. ]+$/,'').trim()||'未知地點';
 const ext=n=>(n.match(/\.[^.]+$/)||[''])[0].toLowerCase();
 const known=it=>{const p=it.place.trim();return p&&p!=='未知地點'&&p!=='查詢中';};
-let others=new Set(),destNames=new Set();
-// B 資料夾已有的檔名也要避開，免得複製時撞名
-async function readDest(){destNames=new Set();if(dest)for await(const h of dest.values())destNames.add(h.name.toLowerCase());}
+let others=new Set();
 function computeNames(){
-  const groups={},taken=new Set([...others,...destNames]);
+  const groups={},taken=new Set(others);
   for(const it of items){
     if(!it.sel||!known(it)){it.newName=it.name;taken.add(it.name.toLowerCase());it.el.querySelector('.new').textContent=it.sel?'（請輸入地點，否則保留原檔名）':'';continue;}
     const b=it.video?'影片_'+clean(it.place):it.date+'_'+clean(it.place);(groups[b]=groups[b]||[]).push(it);
@@ -156,7 +153,7 @@ function update(msg){
   $('status').textContent=typeof msg==='string'?msg:items.length?(left?`查詢地名中，剩 ${left} 張…`:`共 ${items.length} 張，已勾選 ${items.filter(i=>i.sel).length} 張。${note}`):'';
   $('go').disabled=busy||items.some(i=>i.sel&&!i.done)||!items.some(i=>i.newName!==i.name);
   $('undo').disabled=busy||!history.length;
-  for(const id of ['pickA','pickB','day','recopy'])$(id).disabled=busy;
+  for(const id of ['pickA','last','day'])$(id).disabled=busy;
   ready();
 }
 
@@ -223,43 +220,47 @@ async function renameAll(list){
   }
   for(const x of list)x.it.handle=await rename(x.it.handle,x.to);
 }
-async function copyToB(its){
-  let ok=0,skip=0;
-  for(const it of its){
-    const n=it.handle.name;
-    update(`複製到 B ${ok+skip+1}／${its.length}，請勿關閉網頁…`);
-    if(await existsIn(dest,n)){skip++;continue;}
-    const file=await it.handle.getFile(),nh=await dest.getFileHandle(n,{create:true});
-    const w=await nh.createWritable();await w.write(file);await w.close();
-    if((await nh.getFile()).size!==file.size)throw new Error('複製不完整 '+n);
-    ok++;
-  }
-  return `已複製 ${ok} 個到「${dest.name}」`+(skip?`，${skip} 個因 B 已有同名檔案而略過`:'')+'。';
-}
-async function run(list,label,after){
+async function run(list,label){
   busy=true;fallbackOK=false;update(label+'中，請勿關閉網頁…');
-  document.querySelectorAll('#list input,#all,#none,#apply,#recopy').forEach(i=>i.disabled=true);
+  document.querySelectorAll('#list input,#all,#none,#apply').forEach(i=>i.disabled=true);
   let msg;
   try{
     await renameAll(list);msg=`${label}完成，共 ${list.length} 個。`;
-    if(after){try{msg+=await after();}catch(e){msg+=`複製到 B 中斷：${e.message}。可到「進階設定」按「重新複製到 B」。`;}}
   }catch(e){msg=`${label}中斷：${e.message}。檔案仍在資料夾內，可按「復原原檔名」。`;}
   busy=false;
   for(const x of history){x.it.name=x.it.handle.name;x.it.el.querySelector('.old').textContent=x.it.name;}
-  document.querySelectorAll('#list input,#all,#none,#apply,#recopy').forEach(i=>i.disabled=false);
+  document.querySelectorAll('#list input,#all,#none,#apply').forEach(i=>i.disabled=false);
   return msg;
 }
 // 已是「日期_地點」或「影片_地點-編號」格式的檔名視為已改過（相機預設的 日期_時間 不算）
 const renamedLike=n=>/^影片_.+-\d+\.[^.]+$/.test(n)||/^\d{8}_[^\d_].*\.[^.]+$/.test(n);
 function ready(){$('import').disabled=busy||!(dir&&$('day').value);}
-async function pick(which){
+// 記住資料夾：存在這個瀏覽器的 IndexedDB
+const idb=()=>new Promise((res,rej)=>{const r=indexedDB.open('photo-rename',1);r.onupgradeneeded=()=>r.result.createObjectStore('h');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);});
+async function saveHandle(h){try{const db=await idb();await new Promise((res,rej)=>{const t=db.transaction('h','readwrite');t.objectStore('h').put(h,'A');t.oncomplete=res;t.onerror=()=>rej(t.error);});}catch(e){}}
+async function loadHandle(){try{const db=await idb();return await new Promise((res,rej)=>{const q=db.transaction('h').objectStore('h').get('A');q.onsuccess=()=>res(q.result||null);q.onerror=()=>rej(q.error);});}catch(e){return null;}}
+async function forgetHandle(){try{const db=await idb();await new Promise(res=>{const t=db.transaction('h','readwrite');t.objectStore('h').delete('A');t.oncomplete=res;t.onerror=res;});}catch(e){}}
+function use(h){dir=h;$('nameA').textContent=h.name;$('last').hidden=true;note='';gen++;items=[];history=[];$('list').innerHTML='';update('');}
+async function pick(){
   let h;try{h=await showDirectoryPicker({mode:'readwrite'});}catch(e){return;}
-  $('name'+which).textContent=h.name;
-  if(which==='B'){dest=h;await readDest();computeNames();update();return;}
-  dir=h;note='';gen++;items=[];history=[];$('list').innerHTML='';update('');
+  use(h);await saveHandle(h);
 }
-$('pickA').onclick=()=>pick('A');
-$('pickB').onclick=()=>pick('B');
+$('pickA').onclick=pick;
+$('last').onclick=async()=>{
+  const h=await loadHandle();if(!h){$('last').hidden=true;return;}
+  try{
+    if(await h.queryPermission({mode:'readwrite'})!=='granted'&&await h.requestPermission({mode:'readwrite'})!=='granted'){alert('沒有取得資料夾權限，請按「選擇照片資料夾」重新選擇');return;}
+    await h.values().next();
+  }catch(e){alert('找不到這個資料夾，請重新選擇');await forgetHandle();$('last').hidden=true;return;}
+  use(h);
+};
+$('forget').onclick=async()=>{await forgetHandle();$('last').hidden=true;alert('已忘記，下次要重新選擇資料夾');};
+// 開啟網頁時：如果瀏覽器還保有權限就直接使用，否則顯示「使用上次的資料夾」按鈕
+(async()=>{
+  const h=await loadHandle();if(!h)return;
+  try{if(await h.queryPermission({mode:'readwrite'})==='granted'){await h.values().next();use(h);return;}}catch(e){return;}
+  $('last').textContent='使用上次的資料夾：'+h.name;$('last').hidden=false;
+})();
 $('day').onchange=ready;
 const nameDate=n=>{const m=n.match(/(?:^|\D)(20\d\d)(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?!\d)/);return m?m[1]+m[2]+m[3]:null;};
 const dateOf=ms=>{const d=new Date(ms),p=n=>String(n).padStart(2,'0');return ''+d.getFullYear()+p(d.getMonth()+1)+p(d.getDate());};
@@ -271,10 +272,9 @@ async function inChunks(list,n,fn,progress){
 }
 $('import').onclick=async()=>{
   const day=$('day').value.replace(/-/g,''),precise=$('precise').checked;
-  busy=true;update('在 A 資料夾找檔案中…');note='';gen++;items=[];history=[];$('list').innerHTML='';
+  busy=true;update('在資料夾找檔案中…');note='';gen++;items=[];history=[];$('list').innerHTML='';
   const found=[],check=[];let renamedSkip=0,msg='';others=new Set();
   try{
-    await readDest();
     for await(const h of dir.values()){
       const low=h.name.toLowerCase();
       if(h.kind!=='file'||!media.test(h.name)){others.add(low);continue;}
@@ -287,7 +287,7 @@ $('import').onclick=async()=>{
       (a,b)=>update(`確認檔案日期 ${a}／${b}…`));
     for(const[h,d]of res)if(d===day)found.push(h);else others.add(h.name.toLowerCase());
     note=renamedSkip?`略過 ${renamedSkip} 個檔名已改過的檔案。`:'';
-    if(!found.length)msg='A 資料夾裡沒有這一天尚未改名的檔案。'+note;
+    if(!found.length)msg='這個資料夾裡沒有這一天尚未改名的檔案。'+note;
   }catch(e){msg='讀取中斷：'+e.message;}
   busy=false;
   if(found.length)await load(found);
@@ -303,30 +303,19 @@ $('apply').onclick=()=>{
   computeNames();update();
 };
 $('go').onclick=async()=>{
-  await readDest();computeNames();
+  computeNames();
   const list=items.filter(i=>i.newName!==i.name).map(it=>({it,from:it.name,to:it.newName}));
-  if(dest&&await dir.isSameEntry(dest)){alert('A 和 B 要選不同的資料夾');return;}
-  if(!confirm(`要在 A 資料夾直接修改 ${list.length} 個檔案的名稱${dest?`，再複製到「${dest.name}」`:'（還沒選 B，所以不會複製）'}嗎？`))return;
+  if(!confirm(`要在「${dir.name}」資料夾直接修改 ${list.length} 個檔案的名稱嗎？`))return;
   history=list;
-  const msg=await run(list,'改名',dest?()=>copyToB(list.map(x=>x.it)):null);computeNames();update(msg);
+  const msg=await run(list,'改名');computeNames();update(msg);
 };
 $('undo').onclick=async()=>{
   const list=history.filter(x=>x.it.handle.name!==x.from).map(x=>({it:x.it,to:x.from}));
   let msg=await run(list,'復原');
   if(list.every(x=>x.it.handle.name===x.to))history=[];
-  if(dest&&!msg.includes('中斷'))msg+=' B 裡已複製的檔案不會被刪除。';
   computeNames();update(msg);
 };
-$('recopy').onclick=async()=>{
-  if(!dest){alert('請先選擇 B 資料夾');return;}
-  if(await dir.isSameEntry(dest)){alert('A 和 B 要選不同的資料夾');return;}
-  const its=items.filter(i=>i.sel);if(!its.length){alert('請先勾選檔案');return;}
-  busy=true;update('複製到 B 中，請勿關閉網頁…');let msg;
-  try{msg=await copyToB(its);}catch(e){msg='複製中斷：'+e.message;}
-  busy=false;update(msg);
-};
-$('level').onchange=()=>{for(const it of items)if(!it.manual){it.done=false;resolve(it);}update();};
-if(!window.showDirectoryPicker){$('pickA').disabled=$('pickB').disabled=$('import').disabled=true;$('unsupported').textContent='這個瀏覽器不支援選擇資料夾改名，請用電腦版 Edge 或 Chrome。';}
+if(!window.showDirectoryPicker){$('pickA').disabled=$('import').disabled=true;$('unsupported').textContent='這個瀏覽器不支援選擇資料夾改名，請用電腦版 Edge 或 Chrome。';}
 </script>
 </body>
 </html>
