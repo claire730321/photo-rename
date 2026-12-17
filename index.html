@@ -37,6 +37,7 @@ small{color:#666}
 <option value="town">鄉鎮市區</option>
 <option value="city">縣市</option>
 </select></p>
+<p><label><input type="checkbox" id="precise"> 精確模式：讀取每個檔案內的拍攝日期（較慢）</label><br><small>沒勾選時，用檔名裡的日期或檔案修改日期判斷，速度快很多</small></p>
 <p><button id="recopy">重新複製到 B</button> <small>把勾選的檔案（用目前的檔名）再複製到 B，B 已有同名的會略過</small></p>
 </details>
 <div id="status"></div>
@@ -177,9 +178,10 @@ async function info(file){
 async function load(found){
   found.sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true}));
   const g=++gen;items=[];$('list').innerHTML='';
-  for(const handle of found){
-    const file=await handle.getFile(),x=await info(file);
-    if(g!==gen)return;
+  const infos=await inChunks(found,6,async handle=>{const file=await handle.getFile();return{handle,file,x:await info(file)};},
+    (a,b)=>update(`讀取檔案資訊 ${a}／${b}…`));
+  if(g!==gen)return;
+  for(const {handle,file,x} of infos){
     const it={handle,name:handle.name,newName:handle.name,...x,sel:true,place:'查詢中'};
     const el=document.createElement('div');el.className='row';
     el.innerHTML='<input type="checkbox" class="sel" aria-label="選擇" checked><div class="thumbbox"></div><div class="info"><div class="old"></div><div class="new"></div><div class="warn"></div></div><label>地點 <input></label>';
@@ -259,18 +261,31 @@ async function pick(which){
 $('pickA').onclick=()=>pick('A');
 $('pickB').onclick=()=>pick('B');
 $('day').onchange=ready;
+const nameDate=n=>{const m=n.match(/(?:^|\D)(20\d\d)(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?!\d)/);return m?m[1]+m[2]+m[3]:null;};
+const dateOf=ms=>{const d=new Date(ms),p=n=>String(n).padStart(2,'0');return ''+d.getFullYear()+p(d.getMonth()+1)+p(d.getDate());};
+// 一次處理幾個檔案，讓手機的檔案讀取同時進行
+async function inChunks(list,n,fn,progress){
+  const out=[];
+  for(let i=0;i<list.length;i+=n){out.push(...await Promise.all(list.slice(i,i+n).map(fn)));if(progress)progress(Math.min(i+n,list.length),list.length);}
+  return out;
+}
 $('import').onclick=async()=>{
-  const day=$('day').value.replace(/-/g,'');
+  const day=$('day').value.replace(/-/g,''),precise=$('precise').checked;
   busy=true;update('在 A 資料夾找檔案中…');note='';gen++;items=[];history=[];$('list').innerHTML='';
-  const found=[];let renamedSkip=0,msg='';others=new Set();
+  const found=[],check=[];let renamedSkip=0,msg='';others=new Set();
   try{
     await readDest();
     for await(const h of dir.values()){
       const low=h.name.toLowerCase();
       if(h.kind!=='file'||!media.test(h.name)){others.add(low);continue;}
       if(renamedLike(h.name)){renamedSkip++;others.add(low);continue;}
-      if((await info(await h.getFile())).date===day)found.push(h);else others.add(low);
+      const nd=precise?null:nameDate(h.name);
+      if(nd===null)check.push(h);else if(nd===day)found.push(h);else others.add(low);
     }
+    // 檔名沒有日期的，才需要打開檔案確認日期
+    const res=await inChunks(check,8,async h=>{const f=await h.getFile();return[h,precise?(await info(f)).date:dateOf(f.lastModified)];},
+      (a,b)=>update(`確認檔案日期 ${a}／${b}…`));
+    for(const[h,d]of res)if(d===day)found.push(h);else others.add(h.name.toLowerCase());
     note=renamedSkip?`略過 ${renamedSkip} 個檔名已改過的檔案。`:'';
     if(!found.length)msg='A 資料夾裡沒有這一天尚未改名的檔案。'+note;
   }catch(e){msg='讀取中斷：'+e.message;}
