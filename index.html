@@ -12,6 +12,9 @@ button,select{font-size:16px;padding:8px 14px}
 .row .sel{width:28px;height:28px}
 .row[hidden]{display:none}
 #day{font-size:16px;padding:6px}
+.intro{font-size:14px;color:#444;line-height:1.5}
+.intro p{margin:6px 0}
+.intro ul{margin:2px 0 8px;padding-left:20px}
 #same{font-size:16px;padding:8px;max-width:100%}
 .row .thumb{width:96px;height:96px;object-fit:cover;background:#eee;border-radius:6px}
 .info{flex:1;min-width:220px;word-break:break-all}
@@ -22,7 +25,23 @@ small{color:#666}
 </head>
 <body>
 <h2>照片依拍攝地點改名</h2>
-<p><small>支援照片和影片；影片不查地名，請自行輸入地點。檔案只在這台裝置處理，不會上傳。檔案會直接在選好的資料夾內改名。第一次請用少量檔案測試。</small></p>
+<div class="intro">
+<p>支援照片和影片。影片不查地名，請自行輸入地點。檔案只在這台裝置處理，不會上傳，會直接在選好的資料夾內改名，第一次請用少量檔案測試。</p>
+<p><b>手機（Android Chrome）</b></p>
+<ul>
+<li>用 Chrome 開網址，iPhone 不能用</li>
+<li>多半只能複製成新檔再刪掉原檔，改名前會先問一次，檔案的修改時間會變成改名當下</li>
+<li>多半讀不到照片定位，地名請自己輸入</li>
+<li>檔案多或影片大時較慢，手機要有空間放暫時的副本</li>
+</ul>
+<p><b>電腦（Edge／Chrome）</b></p>
+<ul>
+<li>開網址，或直接打開下載的 HTML 檔</li>
+<li>通常可直接改名，檔案本身不變</li>
+<li>照片還留著定位時，可自動查地名（需要網路）</li>
+<li>速度較快</li>
+</ul>
+</div>
 <p>1. 拍攝日期：<input type="date" id="day"></p>
 <p>2. <button id="last" hidden></button> <button id="pickA">選擇照片資料夾</button> <span id="nameA"></span><br><small>選過一次，下次會記住這個資料夾</small></p>
 <p>3. <button id="import" disabled>顯示這一天的檔案</button></p>
@@ -41,7 +60,7 @@ small{color:#666}
 </details>
 <div id="status"></div>
 <div id="list"></div>
-<p><small>地名資料 © OpenStreetMap contributors　｜　版本 12/17-9</small></p>
+<p><small>地名資料 © OpenStreetMap contributors　｜　版本 12/19-11</small></p>
 <script>
 const $=id=>document.getElementById(id);
 let note='',dir=null,busy=false,gen=0,history=[],items=[],queue=Promise.resolve(),last=0;
